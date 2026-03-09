@@ -387,12 +387,17 @@ body::before{content:'';position:fixed;inset:0;opacity:.035;pointer-events:none;
       <div class="fsub-txt" id="fSub">Fill in student details below</div>
       <!-- Photo -->
       <div class="img-upload-wrap">
-        <div class="img-preview" id="imgPreview" onclick="document.getElementById('imgFile').click()">📷</div>
+        <div class="img-preview" id="imgPreview" onclick="document.getElementById('imgGallery').click()">📷</div>
         <div class="img-btns">
-          <button class="img-btn pri" onclick="document.getElementById('imgFile').click()">📷 Upload Photo</button>
-          <button class="img-btn" onclick="clearImg()">✕ Remove Photo</button>
+          <!-- Camera: capture="user" opens front camera on mobile -->
+          <button class="img-btn pri" onclick="document.getElementById('imgCamera').click()">📸 Take Photo</button>
+          <button class="img-btn pri" style="background:var(--surf2);color:var(--txt2);border-color:var(--bdr)" onclick="document.getElementById('imgGallery').click()">🖼 From Gallery</button>
+          <button class="img-btn" onclick="clearImg()">✕ Remove</button>
         </div>
-        <input type="file" id="imgFile" accept="image/*" style="display:none" onchange="handleImg(this)"/>
+        <!-- Camera input: opens camera directly on Android/iOS -->
+        <input type="file" id="imgCamera" accept="image/*" capture="environment" style="display:none" onchange="handleImg(this)"/>
+        <!-- Gallery input: opens file picker / gallery -->
+        <input type="file" id="imgGallery" accept="image/*" style="display:none" onchange="handleImg(this)"/>
       </div>
       <div class="fg"><label class="fl">Student Name *</label><input class="fi" id="fn" placeholder="e.g. Arjun Kumar"/></div>
       <div class="fg"><label class="fl">Parent / Guardian Name *</label><input class="fi" id="fpn" placeholder="e.g. Ramesh Kumar"/></div>
@@ -775,6 +780,9 @@ function saveSettingsObj(s){localStorage.setItem('tp_settings',JSON.stringify(s)
 //  STATE
 // ══════════════════════════════════════════════════
 const now=new Date(), curM=now.getMonth()+1, curY=now.getFullYear();
+// Last COMPLETED month (current month is excluded from all pending calculations)
+const prevM=curM===1?12:curM-1;
+const prevY=curM===1?curY-1:curY;
 const MO=['January','February','March','April','May','June','July','August','September','October','November','December'];
 let curPg='dash', prevPg='dash', editId=null, detId=null, payId=null;
 let chipFilter='all', repTab='month', dueType='amt', pickedMos=[];
@@ -867,61 +875,58 @@ function sendWADirect(url){window.open(url,'_blank'); toast('Opening WhatsApp �
 // Payments flow from the earliest unpaid month forward — so a lump-sum payment
 // correctly fills multiple months rather than leaving old months as ❌.
 function buildMonthMap(s, pays){
-  // Collect all months the student owes, oldest first
+  // Pending months = joining month → last COMPLETED month (prevM/prevY)
+  // Current month is NEVER counted as pending (fees charged after month completes)
   const months=[];
   if(s.joining_date){
     const j=new Date(s.joining_date);
     const jY=j.getFullYear(), jM=j.getMonth()+1;
-    for(let y=jY;y<=curY;y++){
-      const ms=(y===jY)?jM:1, me=(y===curY)?curM:12;
+    for(let y=jY;y<=prevY;y++){
+      const ms=(y===jY)?jM:1;
+      const me=(y===prevY)?prevM:12;
       for(let m=ms;m<=me;m++) months.push({y,m,owed:s.monthly_fee,paid:0});
     }
   }
   if(!months.length) return {};
 
-  // Pool all payments for this student (excluding is_prev_due adjustments)
-  let pool = pays
-    .filter(p=>p.student_id===s.id && !p.is_prev_due)
-    .reduce((a,p)=>a+p.amount, 0);
+  // Pool all non-prev_due payments and distribute oldest→newest
+  let pool=pays
+    .filter(p=>p.student_id===s.id&&!p.is_prev_due)
+    .reduce((a,p)=>a+p.amount,0);
 
-  // Also start pool credit: prev_due already owed before joining,
-  // so subtract it from pool (it's pre-paid debt, not a positive credit)
-  // Actually prev_due is additional debt, not credit — handled in totalDue.
-  // Pool is only what has actually been collected.
-
-  // Distribute pool across months oldest → newest
   for(const mo of months){
     if(pool<=0) break;
-    const apply=Math.min(pool, mo.owed);
+    const apply=Math.min(pool,mo.owed);
     mo.paid=apply;
     pool-=apply;
   }
 
-  // Build lookup {y_m: {owed, paid, status}}
   const map={};
   for(const mo of months){
     const key=`${mo.y}_${mo.m}`;
     let status='unpaid';
     if(mo.paid>=mo.owed) status='paid';
     else if(mo.paid>0) status='partial';
-    map[key]={owed:mo.owed, paid:mo.paid, status};
+    map[key]={owed:mo.owed,paid:mo.paid,status};
   }
   return map;
 }
 
-// Total money still owed across ALL months + prev_due - all payments made
+// Total money still owed for ALL completed months + prev_due - all payments made
+// Current month is EXCLUDED — fees are only charged after a month completes
 function totalDue(s, pays){
   let owed=parseFloat(s.prev_due)||0;
   if(s.joining_date){
     const j=new Date(s.joining_date);
     const jY=j.getFullYear(), jM=j.getMonth()+1;
-    for(let y=jY;y<=curY;y++){
-      const ms=(y===jY)?jM:1, me=(y===curY)?curM:12;
+    for(let y=jY;y<=prevY;y++){
+      const ms=(y===jY)?jM:1;
+      const me=(y===prevY)?prevM:12;
       for(let m=ms;m<=me;m++) owed+=s.monthly_fee;
     }
   }
-  const totalPaid=pays.filter(p=>p.student_id===s.id && !p.is_prev_due).reduce((a,p)=>a+p.amount,0);
-  return Math.max(0, owed-totalPaid);
+  const totalPaid=pays.filter(p=>p.student_id===s.id&&!p.is_prev_due).reduce((a,p)=>a+p.amount,0);
+  return Math.max(0,owed-totalPaid);
 }
 
 // Current month status using the distributed map
@@ -929,34 +934,29 @@ function mStatus(s, pays){
   // If student has no dues at all, current month is also considered clear
   const due=totalDue(s,pays);
   if(due===0) return{status:'paid',paid:s.monthly_fee,rem:0};
+  // buildMonthMap only contains completed months (up to prevM)
+  // So current month (curM) is never in the map — it's not charged yet
   const map=buildMonthMap(s,pays);
-  const key=`${curY}_${curM}`;
-  const mo=map[key];
-  if(!mo) return{status:'unpaid',paid:0,rem:s.monthly_fee};
-  return{status:mo.status, paid:mo.paid, rem:mo.owed-mo.paid};
+  // Show pending based only on completed months
+  // For display on cards we report the oldest unpaid completed month status
+  // If all completed months are paid → "paid/clear"; else show worst status
+  const entries=Object.values(map);
+  if(!entries.length) return{status:'paid',paid:0,rem:0}; // joined this month
+  const unpaidEntries=entries.filter(e=>e.status!=='paid');
+  if(!unpaidEntries.length) return{status:'paid',paid:s.monthly_fee,rem:0};
+  const totalUnpaid=unpaidEntries.reduce((a,e)=>a+(e.owed-e.paid),0);
+  const hasPartial=unpaidEntries.some(e=>e.status==='partial');
+  if(hasPartial) return{status:'partial',paid:entries.reduce((a,e)=>a+e.paid,0),rem:totalUnpaid};
+  return{status:'unpaid',paid:0,rem:totalUnpaid};
 }
 
-// Count past months (before current) that are still unpaid/partial
-// ONLY counts if student actually has an outstanding balance
+// Count completed months (up to prevM) that are still unpaid/partial
+// Only counted when student has an actual outstanding balance
 function overdueMonths(s, pays){
   const due=totalDue(s,pays);
-  if(due===0) return 0; // fully clear — no overdue shown
+  if(due===0) return 0;
   const map=buildMonthMap(s,pays);
-  let cnt=0;
-  // check all months before current
-  if(s.joining_date){
-    const j=new Date(s.joining_date);
-    const jY=j.getFullYear(), jM=j.getMonth()+1;
-    for(let y=jY;y<=curY;y++){
-      const ms=(y===jY)?jM:1;
-      const me=(y===curY)?curM-1:12; // exclude current month
-      for(let m=ms;m<=me;m++){
-        const mo=map[`${y}_${m}`];
-        if(mo && mo.status!=='paid') cnt++;
-      }
-    }
-  }
-  return cnt;
+  return Object.values(map).filter(mo=>mo.status!=='paid').length;
 }
 
 function updateBellDot(){
@@ -1090,26 +1090,23 @@ function stuRow(s, pays){
   const isPaid=st.status==='paid';
   const isPartial=st.status==='partial';
 
-  // Status badge text + class
+  // Status badge — based on whether completed months (up to prevM) are clear
   let bdgClass, bdgText;
   if(isFullyClear){
     bdgClass='paid'; bdgText='✓ ALL CLEAR';
-  } else if(isPaid){
-    bdgClass='paid'; bdgText='✓ PAID';
   } else if(isPartial){
-    bdgClass='partial'; bdgText=`⚡ PARTIAL — ${curr}${NR(st.paid)} paid`;
+    bdgClass='partial'; bdgText=`⚡ PARTIAL — ${curr}${NR(due)} pending`;
   } else {
-    bdgClass='unpaid'; bdgText='✗ UNPAID';
+    bdgClass='unpaid'; bdgText=`✗ ${curr}${NR(due)} PENDING`;
   }
 
-  // Due line: only show when there's an actual balance
+  // Due line
   let dueLine='';
   if(isFullyClear){
-    dueLine=`<div style="font-size:11px;color:var(--grn);margin-top:5px;font-weight:700">✅ No dues — all fees clear</div>`;
-  } else if(isPartial){
-    dueLine=`<div class="due-line">Balance this month: ${curr}${NR(st.rem)}${due>s.monthly_fee?` · Total outstanding: ${curr}${NR(due)}`:''}</div>`;
-  } else if(!isPaid){
-    dueLine=`<div class="due-line">Due this month: ${curr}${NR(st.rem)}${due>s.monthly_fee?` · Total outstanding: ${curr}${NR(due)}`:''}</div>`;
+    dueLine=`<div style="font-size:11px;color:var(--grn);margin-top:5px;font-weight:700">✅ No dues — all completed months paid</div>`;
+  } else {
+    const moCount=odm;
+    dueLine=`<div class="due-line">Pending: ${curr}${NR(due)} (${moCount} month${moCount!==1?'s':''} up to ${MO[prevM-1]})</div>`;
   }
 
   return`<div class="dt-row ${isFullyClear?'paid-row':st.status+'-row'}">
@@ -1129,11 +1126,9 @@ function stuRow(s, pays){
     </div>
     ${dueLine}
     <div class="dt-btns">
-      ${!isFullyClear&&!isPaid
-        ?`<button class="dt-btn pay-btn" onclick="openPay(${s.id})">💰 ${isPartial?'Add More':'Mark Paid'}</button>`
-        :isFullyClear
-          ?`<button class="dt-btn paid-btn" style="color:var(--grn);border-color:var(--grn)33">✓ All Clear</button>`
-          :`<button class="dt-btn paid-btn">✓ Paid</button>`
+      ${!isFullyClear
+        ?`<button class="dt-btn pay-btn" onclick="openPay(${s.id})">💰 ${isPartial?'Pay More':'Pay Dues'}</button>`
+        :`<button class="dt-btn paid-btn" style="color:var(--grn);border-color:var(--grn)33">✓ All Clear</button>`
       }
       <button class="dt-btn wa-btn" onclick="sendWA(${s.id})">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" style="flex-shrink:0"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z"/><path d="M12 0C5.373 0 0 5.373 0 12c0 2.127.558 4.124 1.532 5.856L.044 23.552a.5.5 0 00.593.594l5.817-1.474A11.949 11.949 0 0012 24c6.627 0 12-5.373 12-12S18.627 0 12 0zm0 22c-1.9 0-3.68-.524-5.2-1.435l-.372-.222-3.853.977.998-3.735-.244-.386A9.955 9.955 0 012 12C2 6.477 6.477 2 12 2s10 4.477 10 10-4.477 10-10 10z"/></svg>
@@ -1180,23 +1175,34 @@ function renderDet(id){
   const odm=overdueMonths(s,pays);
   const curr=cfg.curr||'₹';
 
-  // Build month tracker using distributed payment map
+  // Build month tracker — only completed months are in the map (prevM and earlier)
   const monthMap=buildMonthMap(s,pays);
   const isFullyClear=(due===0);
+  // Check if student joined before this month (needed to show current month cell correctly)
+  const jDate=s.joining_date?new Date(s.joining_date):null;
   let cells='';
   for(let i=11;i>=0;i--){
     const d=new Date(curY,curM-1-i,1);
     const mm=d.getMonth()+1,yy=d.getFullYear();
-    const isFut=d>now,isCur=mm===curM&&yy===curY;
+    const isFut=d>now;
+    const isCur=mm===curM&&yy===curY;
+    const beforeJoining=jDate&&d<new Date(jDate.getFullYear(),jDate.getMonth(),1);
     const key=`${yy}_${mm}`;
     const mo=monthMap[key];
-    let cls='unpd',ico='❌',amt='';
+    let cls='unpd',ico='❌',amt='',note='';
+
     if(isFut){
       cls='fut';ico='·';
-    } else if(!mo){
-      // Month before joining date — not applicable
+    } else if(beforeJoining){
+      // Before joining — not applicable
       cls='fut';ico='·';
-    } else if(isFullyClear || mo.status==='paid'){
+    } else if(isCur){
+      // Current ongoing month — fee not charged yet
+      cls='fut';ico='📅';note='ongoing';
+    } else if(!mo){
+      // Should not happen for completed months — treat as unpaid
+      cls='unpd';ico='❌';
+    } else if(isFullyClear||mo.status==='paid'){
       cls='paid';ico='✅';
       amt=mo.paid>0?curr+NR(mo.paid):'';
     } else if(mo.status==='partial'){
@@ -1204,7 +1210,12 @@ function renderDet(id){
     } else {
       cls='unpd';ico='❌';
     }
-    cells+=`<div class="mcell ${cls}${isCur?' cur':''}"><div class="mcn">${MO[mm-1].slice(0,3)}${yy!==curY?' '+yy:''}</div><div class="mci">${ico}</div>${amt?`<div class="mc-a">${amt}</div>`:''}</div>`;
+    cells+=`<div class="mcell ${cls}${isCur?' cur':''}">
+      <div class="mcn">${MO[mm-1].slice(0,3)}${yy!==curY?' '+yy:''}</div>
+      <div class="mci">${ico}</div>
+      ${amt?`<div class="mc-a">${amt}</div>`:''}
+      ${note?`<div class="mc-a" style="color:var(--acc)">${note}</div>`:''}
+    </div>`;
   }
 
   document.getElementById('pg-det').innerHTML=`
@@ -1216,7 +1227,7 @@ function renderDet(id){
           <div class="det-name">${esc(s.student_name)}</div>
           <div class="det-row">
             <span style="font-size:13px;color:var(--txt2);font-family:var(--mono);font-weight:600">${curr}${NR(s.monthly_fee)}/mo</span>
-            <span class="bdg ${st.status}">${st.status==='partial'?`⚡ PARTIAL — ${curr}${NR(st.paid)} paid`:st.status==='paid'?'✓ PAID':'✗ UNPAID'}</span>
+            <span class="bdg ${due===0?'paid':st.status==='partial'?'partial':'unpaid'}">${due===0?'✅ ALL CLEAR':st.status==='partial'?`⚡ ${curr}${NR(st.paid)} paid — ${curr}${NR(due)} due`:'✗ '+curr+NR(due)+' PENDING'}</span>
             ${odm>0?`<span class="bdg overdue">🔴 ${odm}mo overdue</span>`:''}
           </div>
         </div>
@@ -1241,12 +1252,15 @@ function renderDet(id){
 
     <div class="due-box">
       <div class="dbr"><span class="dbl">Monthly Fee</span><span class="dbv mono">${curr}${NR(s.monthly_fee)}</span></div>
-      <div class="dbr"><span class="dbl">Paid This Month</span><span class="dbv mono g">${curr}${NR(st.paid)}</span></div>
-      ${st.status==='partial'?`<div class="dbr"><span class="dbl">Balance This Month</span><span class="dbv mono y">${curr}${NR(st.rem)}</span></div>`:''}
-      ${st.status==='unpaid'?`<div class="dbr"><span class="dbl">Due This Month</span><span class="dbv mono r">${curr}${NR(s.monthly_fee)}</span></div>`:''}
-      <div class="dbr"><span class="dbl">Previous Outstanding</span><span class="dbv mono ${(s.prev_due||0)>0?'y':'g'}">${(s.prev_due||0)>0?curr+NR(s.prev_due):'None'}</span></div>
+      <div class="dbr"><span class="dbl">Current Month</span><span class="dbv" style="color:var(--acc);font-size:12px">📅 ${MO[curM-1]} ${curY} — ongoing, not charged</span></div>
+      <div class="dbr"><span class="dbl">Pending calculated up to</span><span class="dbv" style="color:var(--txt2);font-size:12px">${MO[prevM-1]} ${prevY}</span></div>
+      ${due===0
+        ?`<div class="dbr"><span class="dbl">Status</span><span class="dbv g">✅ All completed months paid</span></div>`
+        :`<div class="dbr"><span class="dbl">Total Pending</span><span class="dbv mono r">${curr}${NR(due)}</span></div>`
+      }
+      ${(s.prev_due||0)>0?`<div class="dbr"><span class="dbl">Previous Outstanding</span><span class="dbv mono y">${curr}${NR(s.prev_due)}</span></div>`:''}
       <div class="dbr"><span class="dbl">Total Collected</span><span class="dbv mono g">${curr}${NR(totalP)}</span></div>
-      <div class="dbr"><span class="dbl">Total Outstanding</span><span class="dbv mono ${due>0?'r':'g'}">${due>0?curr+NR(due):'Clear ✓'}</span></div>
+      <div class="dbr"><span class="dbl">Total Outstanding</span><span class="dbv mono ${due>0?'r':'g'}">${due>0?curr+NR(due):'Clear ✓ No dues'}</span></div>
     </div>
 
     <div class="inf-sec">
@@ -1519,7 +1533,7 @@ function handleImg(input){
 function clearImg(){
   pendingImgData=null;
   document.getElementById('imgPreview').innerHTML='📷';
-  document.getElementById('imgFile').value='';
+  document.getElementById('imgCamera').value='';document.getElementById('imgGallery').value='';
 }
 
 // ══════════════════════════════════════════════════
@@ -1575,7 +1589,7 @@ function openAdd(){
   document.getElementById('fSub').textContent='Fill in student details below';
   document.getElementById('dueSec').style.display='block';
   document.getElementById('imgPreview').innerHTML='📷';
-  document.getElementById('imgFile').value='';
+  document.getElementById('imgCamera').value='';document.getElementById('imgGallery').value='';
   ['fn','fpn','fmob','fcls','fsub_','fnotes','fprev'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('ffee').value=cfg.deffee||'';
   document.getElementById('feeHint').textContent=cfg.deffee?`Default fee from Settings: ${cfg.curr||'₹'}${cfg.deffee}`:'';
@@ -1594,7 +1608,7 @@ function openEdit(id){
   document.getElementById('dueSec').style.display='none';
   const prev=document.getElementById('imgPreview');
   prev.innerHTML=s.photo?`<img src="${s.photo}" style="width:100%;height:100%;object-fit:cover;border-radius:50%;">`:'📷';
-  document.getElementById('imgFile').value='';
+  document.getElementById('imgCamera').value='';document.getElementById('imgGallery').value='';
   document.getElementById('fn').value=s.student_name||'';
   document.getElementById('fpn').value=s.parent_name||'';
   document.getElementById('fmob').value=s.mobile_number||'';
@@ -1749,21 +1763,21 @@ function openPay(sid){
   // Student summary bar
   document.getElementById('payStudentName').textContent=s.student_name;
   document.getElementById('payStudentDue').textContent=
-    due===0?'✅ All Clear':curr+NR(due)+' outstanding';
+    due===0?`✅ All Clear up to ${MO[prevM-1]}`:curr+NR(due)+` pending (up to ${MO[prevM-1]} ${prevY})`;
 
-  // Single month defaults
-  document.getElementById('pm').value=curM;
-  document.getElementById('pyr').value=curY;
-  document.getElementById('pamt').value=st.rem>0?st.rem:s.monthly_fee;
+  // Single month defaults — pre-fill with total pending balance
+  document.getElementById('pm').value=prevM;
+  document.getElementById('pyr').value=prevY;
+  document.getElementById('pamt').value=due>0?Math.min(due,s.monthly_fee):s.monthly_fee;
   document.getElementById('pnote').value='';
   document.getElementById('pmode').value='Cash';
   document.getElementById('sendConfirmChk').checked=false;
 
-  // Partial hint
+  // Partial hint — show if there's a balance
   const hint=document.getElementById('partHint');
-  if(st.status==='partial'){
+  if(due>0&&due<s.monthly_fee){
     hint.style.display='block';
-    document.getElementById('partBal').textContent=curr+NR(st.rem);
+    document.getElementById('partBal').textContent=curr+NR(due);
   } else {
     hint.style.display='none';
   }
